@@ -1,13 +1,16 @@
 # 124M 现代 Decoder-Only 模型：预训练 + 后训练全流程执行方案
 
-> **目标**：在阿里云单卡 A10 上，用 PyTorch 从头搭建并训练一个约 124M 参数的现代 decoder-only 模型，打通「预训练 → 后训练 → 推理/harness」全流程，为 LLM/Agent 工程建立第一性原理认知。
+> **目标**：在矩池云单卡 A100-PCIE-40G 上，用 PyTorch 从头搭建并训练一个约 124M 参数的现代 decoder-only 模型，打通「预训练 → 后训练 → 推理/harness」全流程，为 LLM/Agent 工程建立第一性原理认知。
 >
-> **本方案的核心约束（前三轮已确定）**
+> **本方案的核心约束（已确定的最终硬件）**
 > - 参数量：约 124M（GPT-2 small 量级，**tied embedding**，对齐公开 baseline 便于对照）
-> - 硬件：阿里云 A10（Ampere，24GB，单卡），**FA3 不可用 → 用 SDPA / FA2**
-> - 预算：≤ 1000 元（≈ 78 个 A10 单卡小时，需扣除调试与试错）
+> - 硬件：**矩池云 A100-PCIE-40G**（Ampere sm_80，40GB HBM2，单卡，CUDA 12.8 / 驱动 570，约 2.80 元/h）
+> - 精度：**BF16**（A100 原生支持，无需 FP16+GradScaler）；注意力用 **SDPA / FA2**（FA3 是 Hopper 专属，A100 不需要）
+> - 预算：≤ 1000 元（在 2.80 元/h 的 A100 上等于"几乎无限"，全流程预计仅花几十元）
 > - 数据：FineWeb-Edu，约 2.5B tokens（Chinchilla 最优 ≈ 20 × 124M）
 > - 路线：核心 `model.py` 自己手写，nanochat/nanoGPT 作「参考答案」做数值验证
+>
+> **⚠️ 平台特性（矩池云 A100 的关键约束）**：A100 实例**不支持个人持久网盘**。checkpoint（124M 约 1.5GB）必须走"**本地盘高速读写 + 定期外推到对象存储/HF Hub/本地电脑**"的方案，详见第 8、13 节。开训前必须先验证外推链路。
 
 ---
 
@@ -16,10 +19,11 @@
 | 项 | 取值 | 说明 / 不确定性 |
 |---|---|---|
 | 充分训练 tokens | 2.5B | Chinchilla 20×params。学习目的可在 1.5–3B 间浮动 |
-| 预训练耗时 | ≈ 13 h（单卡 A10） | **假设 MFU≈32%；实际 25%–40%，时间会 ±50%** |
-| 预训练成本 | ≈ 165 元 | spot 实例可再降 50–70% |
-| 后训练 + 试错预算 | ≈ 835 元 | SFT / 评测 / 重跑的余量 |
+| 预训练耗时 | ≈ 5–6 h（单卡 A100-40G） | **假设 MFU≈35%；A100 BF16 算力约 A10 的 2.5×，实际以 profiling 为准** |
+| 预训练成本 | ≈ 15–17 元 | A100 @ 2.80 元/h；小任务可能受数据 IO 拖累，见阶段 4 |
+| 后训练 + 试错预算 | ≈ 950+ 元 | 预算极宽裕，可反复重训 + 完整后训练 + 消融实验 |
 | optimizer steps | ≈ 5000 | = 2.5B tokens ÷ 0.5M tokens/step |
+| checkpoint 体积 | ≈ 1.5 GB（fp32 model+optim） | 小，便于外推到对象存储/HF/本地，对抗 A100 无持久网盘 |
 
 > ⚠️ **所有耗时/成本是估算。正式开训前必须做 profiling（阶段 4）实测 `tokens/sec`，反推真实 MFU 再下单长任务。**
 
@@ -37,7 +41,7 @@
 | QK 稳定化 | QK-norm（对 q,k 做 RMSNorm） | 无 |
 | 激活 | SwiGLU | GELU |
 | Embedding | **tied**（输入输出共享） | — |
-| 注意力后端 | `F.scaled_dot_product_attention` | FlashAttention-3（A10 不支持） |
+| 注意力后端 | `F.scaled_dot_product_attention`（A100 自动走 FA2 后端） | FlashAttention-3（Hopper 专属，A100 不需要） |
 
 **配置（约 124M params）**
 
@@ -61,7 +65,7 @@ class GPTConfig:
 
 ## 2. 阶段总览（带 checklist）
 
-- [ ] **阶段 0** 环境准备（阿里云 A10 + 依赖）
+- [ ] **阶段 0** 环境准备（矩池云 A100 + 依赖）
 - [ ] **阶段 1** 手写 `model.py` 并做组件级数值验证
 - [ ] **阶段 2** 冒烟测试：单 batch overfit 到 ~0
 - [ ] **阶段 3** 数据准备：FineWeb-Edu → tokenized `.bin`
@@ -76,25 +80,37 @@ class GPTConfig:
 
 ## 3. 阶段 0：环境准备
 
-**实例**：阿里云 gn7i（A10，24GB）。**优先确认是否有 spot（抢占式）供应**——价格通常低 50–70%，配合 checkpoint 可大幅省钱。
+**实例**：矩池云 A100-PCIE-40G（约 2.80 元/h，按量计费，**关机即停止计费**）。CUDA 12.8 / 驱动 570，已预置 `(myconda)` 环境。
 
-**依赖**（建议 Python 3.10+，CUDA 12.x）：
+> **省钱习惯**：写代码、调试这类不吃 GPU 的活，用矩池云"无卡模式 / 关机保留"（若支持）下载数据、写代码；真正跑训练再上 A100。关机要彻底关，不是只断 SSH。
+
+**环境**（建议建干净的专用 conda 环境，避免与预装包冲突）：
 ```bash
-python -m venv ~/.venvs/gpt && source ~/.venvs/gpt/bin/activate
+conda create -n gpt python=3.10 -y && conda activate gpt
 pip install --upgrade pip
+# 驱动 570 / CUDA 12.8 向下兼容 cu121 wheel，最稳：
 pip install torch --index-url https://download.pytorch.org/whl/cu121
-pip install tiktoken datasets numpy tqdm wandb
-# flash-attn 可选（A10 用 FA2，非必须；SDPA 已足够）
+pip install tiktoken datasets numpy tqdm wandb huggingface_hub
+# flash-attn 可选（A100 用 FA2；SDPA 已足够，可先不装）
 ```
 
-**国内网络关键提醒**：HuggingFace 直连常失败。二选一：
+**国内网络提醒**：矩池云在国内直连顺畅，无需科学上网。但 HuggingFace 仍建议挂镜像：
 ```bash
-export HF_ENDPOINT=https://hf-mirror.com   # 镜像，最简单
-# 或改用 ModelScope 下载 FineWeb-Edu / SmolTalk
+export HF_ENDPOINT=https://hf-mirror.com   # 或改用 ModelScope 下载 FineWeb-Edu / SmolTalk
 ```
-> 你之前排查过 Clash/TUN 的网络问题——这里建议直接用 `HF_ENDPOINT` 镜像，避免再依赖代理链路。CLI 工具走环境变量比走 TUN 更可控。
 
-**验证**：`nvidia-smi` 看到 A10 + 24GB；`python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name())"`。
+**存储布局（针对 A100 无持久网盘，重要）**：
+- `/`（系统盘 200G）：放代码、conda 环境
+- `/dev/shm`（45G 内存盘，**最快**）：开训前把 `.bin` 数据集（约 5GB）整个拷进来，数据加载零延迟，消除 A100 的 dataloader 瓶颈。**重启即清空，只当临时高速缓存**
+- checkpoint：写本地盘，定期外推（OSS / HF Hub / scp 到本地），见第 8、13 节
+
+**验证环境**：
+```bash
+nvidia-smi   # 应看到 A100-PCIE-40GB, 40960MiB
+python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(), torch.cuda.get_device_capability())"
+# 期望：True  A100-PCIE-40GB  (8, 0)
+# (8,0)=sm_80 → BF16 / FA2 / torch.compile 全部可用
+```
 
 ---
 
@@ -134,7 +150,7 @@ class CausalSelfAttention(nn.Module):
         # 2) 对 q,k 应用 RoPE
         # 3) QK-norm：q, k = rms_norm(q), rms_norm(k)   ← 稳定训练，防 loss NaN
         # 4) GQA：把 k,v 沿 head 维 repeat n_head//n_kv_head 次
-        # 5) F.scaled_dot_product_attention(q, k, v, is_causal=True)  ← A10 后端
+        # 5) F.scaled_dot_product_attention(q, k, v, is_causal=True)  ← A100 上自动走 FA2 后端
         # 6) o_proj 输出
         # TODO
         ...
@@ -173,7 +189,7 @@ class GPT(nn.Module):
 
 ## 5. 阶段 2：冒烟测试（overfit 单 batch）
 
-**目的**：用最便宜的方式证明 pipeline 无 bug。**这一步可在本地 CPU 或 1 小时 A10 上做。**
+**目的**：用最便宜的方式证明 pipeline 无 bug。**这一步可在本地 CPU 或矩池云无卡/短租模式下做，几乎不计费。**
 
 - 取一个固定的小 batch（如 4×1024 tokens），关闭 dropout / 数据 shuffle
 - 反复在这**同一个 batch** 上训练
@@ -200,7 +216,8 @@ class GPT(nn.Module):
 ```
 - [ ] 产出 `train.bin`（≈ 2.5B tokens ≈ 5GB）、`val.bin`
 - [ ] 验证：随机抽 token 用 tiktoken decode 回文本，肉眼检查可读
-- [ ] 磁盘：预留 ≥ 30GB（数据 + checkpoints）
+- [ ] **开训前把 `.bin` 拷到 `/dev/shm`**（45G 内存盘）：`cp *.bin /dev/shm/`，dataloader 从这里读，A100 不会被磁盘 IO 拖累
+- [ ] 源 `.bin` 另存一份到外部（OSS / 本地），因为 `/dev/shm` 和系统盘在 A100 上都可能不持久
 
 > **中文问题**：本阶段先纯英文跑通，与公开 baseline 可对照。中文留到阶段 7（SFT）再视情况引入。
 
@@ -208,28 +225,30 @@ class GPT(nn.Module):
 
 ## 7. 阶段 4：Profiling（开训前必做）
 
-**租 1 小时 A10**，跑 100–200 步，实测后填写：
+A100 算力强，124M 模型小，**最大风险不是算力而是数据 IO 把 GPU 喂不饱**。先跑 100–200 步实测：
 
 | 指标 | 实测值 | 用途 |
 |---|---|---|
 | `tokens/sec` |  | 反推总耗时 = 2.5e9 / tokens_per_sec |
-| GPU 显存占用 |  | 确认不 OOM；有余量则加大 micro_batch |
-| MFU |  | = 实际 FLOPs / A10 理论峰值(BF16 ≈125 TFLOPS) |
+| GPU 显存占用 |  | 40G 很宽松；有余量大幅加大 micro_batch |
+| GPU-Util（看 `nvidia-smi`） |  | **若长期 <80%，说明 dataloader 是瓶颈** |
+| MFU |  | = 实际 FLOPs / A100 理论峰值(BF16 ≈312 TFLOPS) |
 
 **核算公式**：
 - 训练总 FLOPs ≈ `6 × 124e6 × 2.5e9 ≈ 1.86e18`
-- 总耗时(秒) ≈ `1.86e18 / (有效 TFLOPS × 1e12)`；MFU 32% → 有效 ≈ 40 TFLOPS → ≈ 46500 s ≈ **13 h**
-- 成本 ≈ 耗时 × 单价（A10 gn7i ≈ 12.7 元/h，spot 更低）
+- 总耗时(秒) ≈ `1.86e18 / (有效 TFLOPS × 1e12)`；MFU 35% → 有效 ≈ 110 TFLOPS → ≈ 17000 s ≈ **5 h**
+- 成本 ≈ 耗时 × 2.80 元/h ≈ **15 元**
 
-**决策点**：
-- 若实测耗时 > 20h（成本逼近预算）→ 把 tokens 砍到 1.5–2B（仍可接受的欠训练，留更多后训练预算）
-- 若显存充裕 → 加大 micro_batch 减少 grad_accum，提高吞吐
+**决策点（A100 上重点是喂饱 GPU，不是省钱）**：
+- GPU-Util 偏低 → 数据放 `/dev/shm`、加 `num_workers` 预取、增大 micro_batch
+- 显存充裕（必然）→ micro_batch 从 12 拉到 32–64，减少 grad_accum，吞吐更高
+- 预算极宽裕，**不必为省钱砍 tokens**；若想体验更大模型，余量足够支持 350M
 
 ---
 
 ## 8. 阶段 5：正式预训练
 
-**训练超参（GPT-2 124M 经典配置，适配单卡 A10）**：
+**训练超参（GPT-2 124M 经典配置，A100-40G）**：
 
 ```python
 # Optimizer
@@ -245,31 +264,37 @@ warmup_steps = 150
 total_steps  = 5000
 
 # Batch（有效 batch ≈ 0.5M tokens/step）
-micro_batch = 12            # ← 由阶段4 profiling 实测调整，A10 可能需降到 8
+micro_batch = 32            # ← A100-40G 显存宽松，可比 A10 大很多；以 profiling 为准
 seq_len     = 1024
-grad_accum  = 40            # micro_batch=12 时：12×1024×40 ≈ 0.49M tokens/step
+grad_accum  = 16            # micro_batch=32 时：32×1024×16 ≈ 0.52M tokens/step
 grad_clip   = 1.0
 
 # 精度与加速
-dtype       = torch.bfloat16   # A10 支持 bf16
-use_compile = True             # torch.compile，首次编译慢属正常
+dtype       = torch.bfloat16   # A100 原生支持 bf16，无需 GradScaler
+use_compile = True             # A100(sm_80) 支持 torch.compile，首次编译慢属正常
 ```
 
 **训练 loop 要点**：
 - [ ] 每 step：grad_accum 个 micro-batch 累积 → clip → optimizer.step → scheduler.step
-- [ ] 每 250 step：在 val.bin 上算 val loss + **存 checkpoint**（spot 中断可续）
-- [ ] 用 wandb 或本地 log 记录 train/val loss、lr、tokens/sec
+- [ ] 每 250 step：在 val.bin 上算 val loss + **存 checkpoint 到本地盘**
+- [ ] 用 wandb 或本地 log 记录 train/val loss、lr、tokens/sec、GPU-Util
 - [ ] checkpoint 含：model / optimizer / scheduler / step / config（resume 必需）
 
 **健康判据（参考 nanoGPT 124M）**：
 - val loss 应稳定下降，最终落在约 **3.0 附近**（FineWeb-Edu，2.5B tokens 量级；具体值依数据而定）
 - loss 突然变 NaN → 检查 QK-norm 是否启用、lr 是否过大、grad_clip 是否生效
 
-**spot 中断恢复**：
-```python
-# 启动时检测最新 checkpoint，存在则 load 全部状态从 step 续训
-# 这是 1000 元预算能否撑住的关键工程细节
+**⚠️ Checkpoint 外推（A100 无持久网盘，必做）**：
+```bash
+# A100 实例不持久保存，checkpoint 必须外推，否则关机即丢。
+# 训练脚本每 250 step 存到本地 /ckpt/，另起一个循环把新 ckpt 推到外部：
+while true; do
+  ossutil cp -r /ckpt/ oss://your-bucket/gpt-ckpt/ --update    # 或 huggingface-cli upload / scp 到本地
+  sleep 600
+done
+# 开训前先存一个假 checkpoint，跑通"推上去→拉回来→load 成功"全链路再正式训练
 ```
+> 124M 的 checkpoint 仅约 1.5GB，外推几分钟完成。**这一步没验证过，不要开始长训练**——这是动态实例最容易翻车的地方。
 
 ---
 
@@ -334,20 +359,21 @@ use_compile = True             # torch.compile，首次编译慢属正常
 
 | 阶段 | 估算成本 | 备注 |
 |---|---|---|
-| 0–2 环境/手写/冒烟 | ~30 元 | 本地或 1–2h A10 |
-| 3 数据准备 | ~15 元 | 主要是下载+tokenize，CPU 也可 |
-| 4 profiling | ~15 元 | 1h A10 |
-| 5 预训练 | ~165 元 | spot 可降至 ~60–80 元 |
-| 6 评测 | ~10 元 | |
-| 7 SFT | ~30 元 | 数据小 |
-| 8 RL（可选） | ~60 元 | 可跳过 |
-| 9 harness | ~10 元 | 推理为主 |
-| **合计** | **~335 元（不含重跑）** | 预算内留有充足试错与重训余量 |
+| 0–2 环境/手写/冒烟 | ~5 元 | 用关机/无卡模式写代码，几乎不计费 |
+| 3 数据准备 | ~5 元 | 下载+tokenize，CPU 为主 |
+| 4 profiling | ~3 元 | 1h A100 |
+| 5 预训练 | ~15 元 | A100 @ 2.80 元/h × ~5h |
+| 6 评测 | ~3 元 | |
+| 7 SFT | ~5 元 | 数据小 |
+| 8 RL（可选） | ~15 元 | 可跳过 |
+| 9 harness | ~3 元 | 推理为主 |
+| **合计** | **~50 元（不含重跑）** | 1000 元预算下可重训近 20 轮，余量极充裕 |
 
-**省钱铁律**：
-1. spot 实例 + 每 250 step checkpoint（被中断能续）
-2. 任何长任务前先 profiling
-3. 手写/调试阶段用本地或最短租期，不要挂着 GPU 写代码
+**A100 上的省钱/避坑铁律**：
+1. **关机即停计费**——调试/写代码用无卡或关机模式，跑训练才上卡，用完彻底关机
+2. **checkpoint 必须外推**（OSS/HF/本地）——A100 无持久网盘，关机即丢，这是头号风险
+3. 任何长任务前先 profiling，重点确认 GPU-Util 没被数据 IO 拖低
+4. 数据放 `/dev/shm` 喂饱 A100
 
 ---
 
@@ -359,15 +385,16 @@ use_compile = True             # torch.compile，首次编译慢属正常
 | CUDA OOM | micro_batch 过大 | 降 micro_batch、升 grad_accum（有效 batch 不变） |
 | loss = NaN | lr 过大 / 未启用 QK-norm / grad_clip 失效 | 降 lr、确认 QK-norm、检查 clip |
 | loss 不降（overfit 测试） | RoPE 方向错 / mask 错 | 回阶段 1 逐组件验证 |
-| spot 被中断丢进度 | 无 checkpoint resume | 实现自动检测最新 ckpt 续训 |
+| 关机后数据/进度全丢 | A100 实例无持久存储 | checkpoint 外推 OSS/HF/本地；数据源留外部 |
+| 关机后重连失败 | 矩池云端口/主机名变化 | 回控制台取最新 `ssh -p ...`，更新 SSH config |
 | torch.compile 报错 | 编译器/算子不兼容 | 调试期 `use_compile=False`，跑通再开 |
-| 吞吐远低于预期 | dataloader 瓶颈 / 未用 bf16 | 检查数据预取、确认 bf16 + SDPA 生效 |
+| GPU-Util 低、吞吐差 | dataloader 瓶颈（A100 太快喂不饱） | 数据放 `/dev/shm`、加 num_workers、增大 micro_batch |
 
 ---
 
 ## 15. 参考实现对照（非直接运行）
 
-- **nanochat** (`karpathy/nanochat`)：`gpt.py`（约 291 行）是现代架构的权威参考。你手写每个组件后对照它验证。它默认 FA3，A10 上需把 attention 改成 SDPA。
+- **nanochat** (`karpathy/nanochat`)：`gpt.py`（约 291 行）是现代架构的权威参考。你手写每个组件后对照它验证。它默认 FA3，A100 上把 attention 用 SDPA（自动走 FA2 后端）即可。
 - **nanoGPT** (`karpathy/nanoGPT`)：经典 GPT-2 124M 预训练参考，训练 loop、数据 `.bin` 处理、HellaSwag 评测可直接借鉴。
 - **定位**：把它们当「答案」做数值对照，核心 `model.py` 自己写，工程脚手架（数据/分布式/优化器）可借用。这样既满足从第一性原理搭建，又有正确性锚点。
 
@@ -380,4 +407,6 @@ use_compile = True             # torch.compile，首次编译慢属正常
   → 5 预训练(2.5B) → 6 评测(HellaSwag~30%) → 7 SFT(对话) → [8 RL可选] → 9 harness
 ```
 
-**下一步**：完成阶段 0–1 后，把你的 `model.py` 实现发我做 review；或卡在某个组件（RoPE / GQA / QK-norm）时贴出来，我帮你定位。架构选型与流程我有把握，但所有耗时/成本是估算，以阶段 4 实测为准。
+**当前状态**：A100 已连上（CUDA 12.8 / 驱动 570 / 40G 全空闲）。**下一步**：完成阶段 0（建 conda 环境 + 装 torch + 验证 sm_80）后进入阶段 1，把 `model.py` 写起来（RoPE / GQA / QK-norm / RMSNorm），写完发我做 review，或卡在某个组件时贴出来定位。
+
+架构选型与流程我有把握；所有耗时/成本是估算（A100 BF16≈312 TFLOPS、MFU 假设 35%），以阶段 4 profiling 实测为准。矩池云的无卡模式是否支持、数据盘/对象存储的具体路径，以你控制台为准——开训前务必先验证 checkpoint 外推链路。
