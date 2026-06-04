@@ -43,7 +43,7 @@ nanoGPT_124M/
 └── requirements.txt              # 版本 pin（torch cu121 等）
 ```
 
-- [ ] 创建上述目录与空文件占位（或 `touch`），`git init` 可选
+- [x] 创建上述目录与空文件占位（或 `touch`），`git init` 可选
 - [ ] `requirements.txt` 写入：`torch`, `tiktoken`, `datasets`, `numpy`, `tqdm`, `wandb`, `huggingface_hub`
 - [ ] 在 README 或 `doc/` 记录：矩池云 SSH 命令、OSS/HF 外推方式（控制台为准）
 

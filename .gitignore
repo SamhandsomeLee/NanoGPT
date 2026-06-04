@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venvs/
+*.egg-info/
+dist/
+build/
+
+# Data & checkpoints (large / instance-local)
+data/*.bin
+data/*.jsonl
+ckpt/*.pt
+ckpt/*.pth
+logs/*.csv
+logs/*.txt
+
+# Keep directory placeholders
+!data/.gitkeep
+!ckpt/.gitkeep
+!logs/.gitkeep
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Wandb
+wandb/
+
+# Local notes (may contain SSH secrets)
+doc/notes.md
