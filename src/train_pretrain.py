@@ -33,22 +33,24 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Pretrain GPT-124M on train.bin / val.bin.")
     p.add_argument("--data-dir", type=Path, default=None)
     p.add_argument("--ckpt-dir", type=Path, default=DEFAULT_CKPT_DIR)
-    p.add_argument("--micro-batch", type=int, default=4)
+    p.add_argument("--micro-batch", type=int, default=32)
     p.add_argument("--seq-len", type=int, default=1024)
-    p.add_argument("--grad-accum", type=int, default=0, help="0=auto from target tokens")
+    p.add_argument("--grad-accum", type=int, default=16)
     p.add_argument("--total-steps", type=int, default=DEFAULT_TOTAL_STEPS)
     p.add_argument("--target-tokens", type=int, default=DEFAULT_TARGET_TOKENS)
     p.add_argument("--peak-lr", type=float, default=6e-4)
     p.add_argument("--min-lr", type=float, default=6e-5)
     p.add_argument("--warmup-steps", type=int, default=150)
     p.add_argument("--weight-decay", type=float, default=0.1)
+    p.add_argument("--adam-eps", type=float, default=1e-8)
     p.add_argument("--clip-grad", type=float, default=1.0)
     p.add_argument("--eval-every", type=int, default=250)
     p.add_argument("--val-batches", type=int, default=20)
     p.add_argument("--seed", type=int, default=1337)
     p.add_argument("--resume", action="store_true", help="resume from latest ckpt_step_*.pt")
     p.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
-    p.add_argument("--dtype", default="auto", choices=("auto", "bf16", "fp32"))
+    p.add_argument("--dtype", default="bf16", choices=("auto", "bf16", "fp32"))
+    p.add_argument("--use-compile", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--max-steps", type=int, default=0, help="debug: stop early (0=all)")
     return p.parse_args()
 
@@ -76,7 +78,13 @@ def auto_grad_accum(target_tokens: int, total_steps: int, micro_batch: int, seq_
     return max(1, accum)
 
 
-def build_optimizer(model: nn.Module, *, peak_lr: float, weight_decay: float) -> torch.optim.AdamW:
+def build_optimizer(
+    model: nn.Module,
+    *,
+    peak_lr: float,
+    weight_decay: float,
+    eps: float,
+) -> torch.optim.AdamW:
     decay, no_decay = [], []
     for param in model.parameters():
         (decay if param.ndim >= 2 else no_decay).append(param)
@@ -84,7 +92,7 @@ def build_optimizer(model: nn.Module, *, peak_lr: float, weight_decay: float) ->
         {"params": decay, "weight_decay": weight_decay},
         {"params": no_decay, "weight_decay": 0.0},
     ]
-    return torch.optim.AdamW(groups, lr=peak_lr, betas=(0.9, 0.95))
+    return torch.optim.AdamW(groups, lr=peak_lr, betas=(0.9, 0.95), eps=eps)
 
 
 def build_scheduler(
@@ -201,14 +209,21 @@ def main() -> None:
     if args.seq_len > cfg.block_size:
         raise ValueError(f"seq_len {args.seq_len} > block_size {cfg.block_size}")
 
-    grad_accum = args.grad_accum or auto_grad_accum(
-        args.target_tokens, args.total_steps, args.micro_batch, args.seq_len
+    grad_accum = (
+        auto_grad_accum(args.target_tokens, args.total_steps, args.micro_batch, args.seq_len)
+        if args.grad_accum <= 0
+        else args.grad_accum
     )
     tokens_per_step = args.micro_batch * args.seq_len * grad_accum
     total_steps = args.max_steps or args.total_steps
 
     model = GPT(cfg).to(device)
-    optimizer = build_optimizer(model, peak_lr=args.peak_lr, weight_decay=args.weight_decay)
+    optimizer = build_optimizer(
+        model,
+        peak_lr=args.peak_lr,
+        weight_decay=args.weight_decay,
+        eps=args.adam_eps,
+    )
     scheduler = build_scheduler(
         optimizer,
         warmup_steps=args.warmup_steps,
@@ -225,6 +240,10 @@ def main() -> None:
         scheduler=scheduler,
         device=device,
     )
+
+    if args.use_compile and device.type == "cuda":
+        print("torch.compile enabled (first steps may be slow)")
+        model = torch.compile(model)
 
     train_loader = BinLoader(
         train_path,
@@ -251,6 +270,8 @@ def main() -> None:
         "peak_lr": args.peak_lr,
         "min_lr": args.min_lr,
         "warmup_steps": args.warmup_steps,
+        "use_compile": args.use_compile and device.type == "cuda",
+        "adam_eps": args.adam_eps,
     }
     logger = TrainLogger(wandb_config=log_config, gpu_device_index=device.index or 0)
     timer = StepTimer()
