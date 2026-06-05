@@ -89,9 +89,15 @@ class TrainLogger:
             use_wandb = mode not in ("disabled", "off", "false", "0")
 
         if use_wandb:
-            import wandb
+            try:
+                import wandb
+            except ImportError:
+                print("WARN: wandb not installed; logging to CSV only")
+                use_wandb = False
+            else:
+                self._wandb = wandb
 
-            self._wandb = wandb
+        if use_wandb:
             self._run = wandb.init(
                 project=wandb_project or os.environ.get("WANDB_PROJECT", "nanogpt-124m"),
                 name=wandb_run_name or os.environ.get("WANDB_RUN_NAME"),
