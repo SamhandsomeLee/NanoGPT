@@ -143,13 +143,44 @@ class Block(nn.Module):
 class GPT(nn.Module):
     def __init__(self, cfg: GPTConfig) -> None:
         super().__init__()
+        cfg.validate()
         self.cfg = cfg
-        # TODO: wte, blocks, final norm, tied lm_head (stage 1.7)
-        raise NotImplementedError("GPT.__init__")
+        self.wte = nn.Embedding(cfg.vocab_size, cfg.n_embd)
+        self.blocks = nn.ModuleList([Block(cfg) for _ in range(cfg.n_layer)])
+        self.lm_head = nn.Linear(cfg.n_embd, cfg.vocab_size, bias=False)
+        if cfg.tie_embeddings:
+            self.lm_head.weight = self.wte.weight
+
+        head_dim = cfg.n_embd // cfg.n_head
+        cos, sin = build_rope_cache(cfg.block_size, head_dim, theta=cfg.rope_theta)
+        self.register_buffer("cos", cos, persistent=False)
+        self.register_buffer("sin", sin, persistent=False)
+
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
 
     def forward(
         self,
         idx: torch.Tensor,
         targets: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        raise NotImplementedError("GPT.forward")
+        B, T = idx.shape
+        if T > self.cfg.block_size:
+            raise ValueError(f"sequence length {T} exceeds block_size {self.cfg.block_size}")
+
+        x = self.wte(idx)
+        for block in self.blocks:
+            x = block(x, self.cos, self.sin)
+        x = rms_norm(x)
+        logits = self.lm_head(x)
+
+        if targets is None:
+            return logits
+
+        return F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))
