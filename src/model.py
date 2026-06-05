@@ -14,8 +14,10 @@ from src.config import GPTConfig
 
 
 def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
-    # TODO: implement (stage 1.2)
-    raise NotImplementedError("rms_norm")
+    """Root Mean Square LayerNorm without learnable scale/bias (pre-norm building block)."""
+    # x: (..., C); normalize over last dim C
+    rms = x.pow(2).mean(dim=-1, keepdim=True).add(eps).rsqrt()
+    return x * rms
 
 
 def build_rope_cache(
@@ -24,8 +26,22 @@ def build_rope_cache(
     theta: float = 10000.0,
     device: torch.device | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    # TODO: implement (stage 1.3)
-    raise NotImplementedError("build_rope_cache")
+    """
+    Precompute cos/sin for RoPE (half-split layout).
+    Returns cos, sin with shape (1, 1, seq_len, head_dim // 2) for broadcasting on (B, n_head, T, head_dim).
+    """
+    if head_dim % 2 != 0:
+        raise ValueError("head_dim must be even for RoPE half-split")
+    dev = device if device is not None else torch.device("cpu")
+    # frequencies for pairs (i, i + head_dim/2)
+    inv_freq = 1.0 / (
+        theta ** (torch.arange(0, head_dim, 2, device=dev, dtype=torch.float32) / head_dim)
+    )
+    t = torch.arange(seq_len, device=dev, dtype=torch.float32)
+    freqs = torch.outer(t, inv_freq)  # (T, head_dim/2)
+    cos = freqs.cos()[None, None, :, :]
+    sin = freqs.sin()[None, None, :, :]
+    return cos, sin
 
 
 def apply_rope(
@@ -33,8 +49,18 @@ def apply_rope(
     cos: torch.Tensor,
     sin: torch.Tensor,
 ) -> torch.Tensor:
-    # TODO: implement (stage 1.3)
-    raise NotImplementedError("apply_rope")
+    """
+    Rotate q/k with RoPE. x: (B, n_head, T, head_dim); cos/sin broadcast on T and head_dim/2.
+    half-split: [x1, x2] -> [x1*cos - x2*sin, x1*sin + x2*cos]
+    """
+    d = x.shape[-1] // 2
+    x1, x2 = x[..., :d], x[..., d:]
+    # promote cos/sin to x dtype (e.g. bf16) for matmul
+    cos = cos.to(dtype=x.dtype)
+    sin = sin.to(dtype=x.dtype)
+    y1 = x1 * cos - x2 * sin
+    y2 = x1 * sin + x2 * cos
+    return torch.cat([y1, y2], dim=-1)
 
 
 class CausalSelfAttention(nn.Module):
