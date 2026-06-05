@@ -186,7 +186,7 @@ class GPT(nn.Module):
 - [ ] `rms_norm`：输出每行 L2 范数稳定，与 `F.rms_norm` 数值一致
 - [ ] RoPE：旋转后相对位置点积只依赖距离差（构造两组同距离的 q,k 验证）
 - [ ] GQA：kv head=n_head 时退化为标准 MHA，结果与 baseline 一致
-- [ ] 整体前向：参数量 `sum(p.numel())` 落在 120–130M
+- [ ] 整体前向：参数量 `sum(p.numel())` ≈ **114M**（GQA 4 kv-head + tied embedding 的实际规模；120–130M 是 MHA 估值，不适用本架构）
 - [ ] 反向：`loss.backward()` 后所有参数 `grad` 非 None、无 NaN
 
 ---

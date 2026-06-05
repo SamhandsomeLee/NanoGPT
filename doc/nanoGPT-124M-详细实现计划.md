@@ -54,7 +54,7 @@ nanoGPT_124M/
 | 阶段 | 名称 | 预计 GPU 时间 | 出口判据（门禁） |
 |------|------|---------------|------------------|
 | 0 | 环境 + 外推链路 | 0（可无卡） | `sm_80` + bf16 matmul OK；假 ckpt 外推往返成功 |
-| 1 | 手写 model + 组件验证 | 0–0.5h | 5 个 verify 脚本全绿；参数量 120–130M |
+| 1 | 手写 model + 组件验证 | 0–0.5h | 5 个 verify 脚本全绿；参数量 ≈114M（GQA+tied 实际值；非 MHA 的 120–130M） |
 | 2 | 单 batch overfit | 0.5h | 固定 batch loss → &lt;0.1（几百步内） |
 | 3 | 数据 `.bin` | CPU 为主 | train≈2.5B tokens；decode 可读；外部备份一份 |
 | 4 | Profiling | ~1h A100 | 填完实测表；GPU-Util ≥80%；定 micro_batch/grad_accum |
@@ -232,7 +232,7 @@ print('OK', torch.cuda.get_device_name(), cap, y.dtype)
 
 **`scripts/verify_model.py` 要点**：
 
-- [ ] `sum(p.numel() for p in model.parameters())` ∈ **[120M, 130M]**
+- [ ] `sum(p.numel() for p in model.parameters())` ≈ **114M**（GQA 4 kv-head + tied embedding 实际值；文档早期写的 120–130M 是 MHA 估值，不适用）
 - [ ] 随机 `idx (2,128)`，`loss.backward()` 后每个参数 `grad is not None`
 - [ ] bf16 前向在 A100 或 CPU 上无 NaN
 - [ ] （可选）同配置 nanochat 子模块权重拷贝后，单步 loss 对齐（误差 &lt; 1e-2 即够学习用）
