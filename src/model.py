@@ -132,8 +132,9 @@ class Block(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
     ) -> torch.Tensor:
-        # TODO: pre-norm residuals (stage 1.6)
-        raise NotImplementedError("Block.forward")
+        x = x + self.attn(rms_norm(x), cos, sin)
+        x = x + self.mlp(rms_norm(x))
+        return x
 
 
 class GPT(nn.Module):
