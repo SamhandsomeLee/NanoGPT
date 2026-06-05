@@ -56,6 +56,13 @@ def save_checkpoint(
     tmp.replace(path)
 
 
+def normalize_state_dict(state_dict: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Strip torch.compile `_orig_mod.` prefix from saved weights."""
+    if not any(k.startswith("_orig_mod.") for k in state_dict):
+        return state_dict
+    return {k.removeprefix("_orig_mod."): v for k, v in state_dict.items()}
+
+
 def load_checkpoint(
     path: Path,
     *,
@@ -65,7 +72,7 @@ def load_checkpoint(
     map_location: str | torch.device = "cpu",
 ) -> dict:
     payload = torch.load(path, map_location=map_location, weights_only=False)
-    model.load_state_dict(payload["model"])
+    model.load_state_dict(normalize_state_dict(payload["model"]))
     if optimizer is not None and payload.get("optimizer") is not None:
         optimizer.load_state_dict(payload["optimizer"])
     if scheduler is not None and payload.get("scheduler") is not None:
