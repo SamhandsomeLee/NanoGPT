@@ -14,3 +14,9 @@ export CKPT_SYNC_INTERVAL_SEC="${CKPT_SYNC_INTERVAL_SEC:-600}"
 
 # tmux session name for long training
 export TMUX_TRAIN_SESSION="${TMUX_TRAIN_SESSION:-nanogpt-train}"
+
+# Training logs: local CSV always; wandb optional (offline by default)
+export TRAIN_LOG_CSV="${TRAIN_LOG_CSV:-$PWD/logs/train.csv}"
+export WANDB_MODE="${WANDB_MODE:-offline}"      # offline | online | disabled
+export WANDB_PROJECT="${WANDB_PROJECT:-nanogpt-124m}"
+# export WANDB_RUN_NAME="pretrain-$(date +%m%d-%H%M)"
