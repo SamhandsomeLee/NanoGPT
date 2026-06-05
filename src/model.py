@@ -15,9 +15,12 @@ from src.config import GPTConfig
 
 def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     """Root Mean Square LayerNorm without learnable scale/bias (pre-norm building block)."""
-    # x: (..., C); normalize over last dim C
-    rms = x.pow(2).mean(dim=-1, keepdim=True).add(eps).rsqrt()
-    return x * rms
+    # x: (..., C); normalize over last dim C.
+    # Compute in fp32 to keep the variance statistic stable under bf16 autocast.
+    dtype = x.dtype
+    x_fp32 = x.float()
+    rms = x_fp32.pow(2).mean(dim=-1, keepdim=True).add(eps).rsqrt()
+    return (x_fp32 * rms).to(dtype)
 
 
 def build_rope_cache(
