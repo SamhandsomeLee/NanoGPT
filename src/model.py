@@ -81,8 +81,31 @@ class CausalSelfAttention(nn.Module):
         sin: torch.Tensor,
         kv_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
-        # TODO: GQA + QK-norm + SDPA (stage 1.5)
-        raise NotImplementedError("CausalSelfAttention.forward")
+        if kv_cache is not None:
+            raise NotImplementedError("kv_cache inference — stage 9")
+
+        B, T, C = x.shape
+        cos_t = cos[:, :, :T, :]
+        sin_t = sin[:, :, :T, :]
+
+        # (B, T, C) -> (B, n_head|n_kv_head, T, head_dim)
+        q = self.q_proj(x).view(B, T, self.n_head, self.head_dim).transpose(1, 2)
+        k = self.k_proj(x).view(B, T, self.n_kv_head, self.head_dim).transpose(1, 2)
+        v = self.v_proj(x).view(B, T, self.n_kv_head, self.head_dim).transpose(1, 2)
+
+        q = apply_rope(q, cos_t, sin_t)
+        k = apply_rope(k, cos_t, sin_t)
+        q = rms_norm(q)
+        k = rms_norm(k)
+
+        n_rep = self.n_head // self.n_kv_head
+        if n_rep > 1:
+            k = k.repeat_interleave(n_rep, dim=1)
+            v = v.repeat_interleave(n_rep, dim=1)
+
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        return self.o_proj(y)
 
 
 class SwiGLU(nn.Module):
