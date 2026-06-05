@@ -10,6 +10,8 @@ build/
 # Data & checkpoints (large / instance-local)
 data/*.bin
 data/*.jsonl
+data/parquet_cache/
+data/.prepare_data_checkpoint.json
 ckpt/*.pt
 ckpt/*.pth
 logs/*.csv
