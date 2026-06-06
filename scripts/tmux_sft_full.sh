@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Launch PT-D2 (full SFT) in tmux.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SESSION="${TMUX_SFT_SESSION:-nanogpt-sft-full}"
+WINDOW_TRAIN="${TMUX_SFT_WINDOW:-sft}"
+WINDOW_CKPT="${TMUX_CKPT_WINDOW:-ckpt}"
+cmd="${1:-start}"
+
+session_exists() { tmux has-session -t "$SESSION" 2>/dev/null; }
+
+create_and_run() {
+  tmux new-session -d -s "$SESSION" -n "$WINDOW_TRAIN" -c "$ROOT"
+  tmux send-keys -t "$SESSION:$WINDOW_TRAIN" "cd '$ROOT' && bash scripts/run_sft_full.sh" C-m
+  tmux new-window -t "$SESSION" -n "$WINDOW_CKPT" -c "$ROOT"
+  tmux send-keys -t "$SESSION:$WINDOW_CKPT" \
+    "cd '$ROOT' && source scripts/env.sh && export CKPT_DIR='$ROOT/ckpt/sft_full' && bash scripts/tmux_ckpt_sync.sh" C-m
+  tmux select-window -t "$SESSION:$WINDOW_TRAIN"
+  echo "started PT-D2 in tmux: $SESSION"
+  echo "  attach: tmux attach -t $SESSION"
+  echo "  logs:   tail -f logs/sft_full.csv"
+}
+
+case "$cmd" in
+  start)
+    if session_exists; then
+      echo "session $SESSION already running; attaching"
+      exec tmux attach -t "$SESSION"
+    fi
+    create_and_run
+    exec tmux attach -t "$SESSION"
+    ;;
+  attach) exec tmux attach -t "$SESSION" ;;
+  status)
+    tmux ls 2>/dev/null || true
+    session_exists && tmux list-windows -t "$SESSION"
+    tail -3 "$ROOT/logs/sft_full.csv" 2>/dev/null || true
+    ;;
+  *) echo "usage: $0 [start|attach|status]" >&2; exit 1 ;;
+esac

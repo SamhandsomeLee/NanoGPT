@@ -15,6 +15,9 @@ data/parquet_cache/
 data/.prepare_data_checkpoint.json
 ckpt/*.pt
 ckpt/*.pth
+ckpt/pretrain/
+ckpt/sft_chat/
+ckpt/sft_full/
 logs/*.csv
 logs/*.txt
 
