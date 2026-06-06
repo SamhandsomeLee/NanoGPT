@@ -1,8 +1,17 @@
-"""Text generation: load ckpt, sample with temperature / top-k / top-p."""
+"""Text generation: load ckpt, sample with temperature / top-k / top-p.
+
+Run from project root:  python -m src.sample
+Or from src/:          python sample.py
+"""
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 import torch
 import torch.nn.functional as F
@@ -12,7 +21,6 @@ from src.ckpt import find_latest_checkpoint, load_checkpoint
 from src.config import GPTConfig
 from src.model import GPT
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CKPT_DIR = PROJECT_ROOT / "ckpt"
 
 
