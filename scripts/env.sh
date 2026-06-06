@@ -12,6 +12,12 @@ export CKPT_BACKEND="${CKPT_BACKEND:-oss}"
 export CKPT_REMOTE="${CKPT_REMOTE:-oss://nanogpt/gpt-124m-ckpt/}"
 export CKPT_SYNC_INTERVAL_SEC="${CKPT_SYNC_INTERVAL_SEC:-600}"
 
+# SFT data external sync (separate OSS prefix from ckpt)
+export DATA_BACKEND="${DATA_BACKEND:-$CKPT_BACKEND}"
+export SFT_DATA_REMOTE="${SFT_DATA_REMOTE:-oss://nanogpt/gpt-124m-data/sft/}"
+# DATA_TIER=bins|converted|all — see scripts/data_push.sh
+export DATA_TIER="${DATA_TIER:-bins}"
+
 # tmux session name for long training
 export TMUX_TRAIN_SESSION="${TMUX_TRAIN_SESSION:-nanogpt-train}"
 
