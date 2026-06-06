@@ -20,3 +20,15 @@ export TRAIN_LOG_CSV="${TRAIN_LOG_CSV:-$PWD/logs/train.csv}"
 export WANDB_MODE="${WANDB_MODE:-offline}"      # offline | online | disabled
 export WANDB_PROJECT="${WANDB_PROJECT:-nanogpt-124m}"
 # export WANDB_RUN_NAME="pretrain-$(date +%m%d-%H%M)"
+
+# Git SSH: key lives on persistent network disk; relink after instance restore
+GIT_SSH_STORE="${GIT_SSH_STORE:-/mnt/ssh}"
+GIT_SSH_KEY_NAME="${GIT_SSH_KEY_NAME:-id_ed25519}"
+if [[ -f "${GIT_SSH_STORE}/${GIT_SSH_KEY_NAME}" ]]; then
+  mkdir -p ~/.ssh && chmod 700 ~/.ssh
+  ln -sf "${GIT_SSH_STORE}/${GIT_SSH_KEY_NAME}" ~/.ssh/"${GIT_SSH_KEY_NAME}"
+  ln -sf "${GIT_SSH_STORE}/${GIT_SSH_KEY_NAME}.pub" ~/.ssh/"${GIT_SSH_KEY_NAME}.pub"
+  if ! grep -q github.com ~/.ssh/known_hosts 2>/dev/null; then
+    ssh-keyscan -t ed25519 github.com >> ~/.ssh/known_hosts 2>/dev/null || true
+  fi
+fi
